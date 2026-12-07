@@ -6,8 +6,37 @@ Usage:
 """
 
 import argparse
+import os
+import sys
+from typing import Optional
 
 import uvicorn
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+MIN_ADMIN_KEY_LEN = 16
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return True if host is strictly a local loopback interface."""
+    return host.strip().lower() in LOOPBACK_HOSTS
+
+
+def validate_console_security(host: str, admin_key: Optional[str]) -> bool:
+    """
+    Validate console binding and authentication configuration (SEC-05).
+    Returns True if running in network mode, False if running in local-demo mode.
+    Raises ValueError (fail-closed) when non-loopback binding lacks a strong admin key.
+    """
+    if is_loopback_host(host):
+        return False
+
+    resolved_key = admin_key or os.environ.get("AASF_ADMIN_KEY", "")
+    if len(resolved_key) < MIN_ADMIN_KEY_LEN:
+        raise ValueError(
+            f"Refusing to bind non-loopback host '{host}' without an admin key of at least "
+            f"{MIN_ADMIN_KEY_LEN} characters (--admin-key or AASF_ADMIN_KEY)."
+        )
+    return True
 
 
 def print_startup_banner(host: str, port: int) -> None:
@@ -19,7 +48,7 @@ def print_startup_banner(host: str, port: int) -> None:
     print(" * Enforced Security Invariants: INV-01 through INV-12")
     print(" * Real Components: PolicyEngine, Decision Combinator, State Fold Phi,")
     print("                    ControlledExecutor, TokenStore, AuditStore, ReviewService")
-    print(" * Cryptographic Engine: SHA-256 State Hashing | HMAC-SHA256 Single-Use Tokens")
+    print(" * Cryptographic Engine: SHA-256 State Hashing | Single-Use Capability Tokens")
     print("-" * 80)
     print(f" -> Access Interactive Console at: http://{host}:{port}")
     print(" -> Four Live Consoles Available:")
@@ -40,7 +69,26 @@ def main() -> None:
     parser.add_argument(
         "--port", type=int, default=8000, help="Port number (default: 8000)"
     )
+    parser.add_argument(
+        "--admin-key",
+        type=str,
+        default=None,
+        help="Admin API key (>= 16 chars) required when binding a non-loopback host.",
+    )
     args = parser.parse_args()
+
+    try:
+        network_mode = validate_console_security(args.host, args.admin_key)
+    except ValueError as exc:
+        print(f"SECURITY ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if network_mode:
+        resolved_key = args.admin_key or os.environ.get("AASF_ADMIN_KEY", "")
+        os.environ["AASF_CONSOLE_NETWORK_MODE"] = "1"
+        os.environ["AASF_ADMIN_KEY"] = resolved_key
+    else:
+        os.environ.pop("AASF_CONSOLE_NETWORK_MODE", None)
 
     print_startup_banner(args.host, args.port)
 

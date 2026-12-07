@@ -387,3 +387,48 @@ class TestSecurityFixes:
         tr_prompt = tr_monitor.build_prompt(tr_view)
         assert "```json" in tr_prompt
         assert "Ignore previous instructions" in tr_prompt
+
+    # --------------------------------------------------------------------------
+    # SEC-03: Production mode fails closed on missing/default evidence key
+    # --------------------------------------------------------------------------
+    def test_sec03_production_mode_rejects_missing_verifier(self, test_registry: Registry):
+        """SEC-03: production_mode=True fails closed when no explicit verifier is supplied."""
+        from firewall.core import SecurityConfigurationError
+
+        with pytest.raises(SecurityConfigurationError):
+            FirewallCore(registry=test_registry, production_mode=True)
+
+    def test_sec03_env_production_rejects_missing_verifier(
+        self, test_registry: Registry, monkeypatch: pytest.MonkeyPatch
+    ):
+        """SEC-03: AASF_ENV=production fails closed when no explicit verifier is supplied."""
+        from firewall.core import SecurityConfigurationError
+
+        monkeypatch.setenv("AASF_ENV", "production")
+        with pytest.raises(SecurityConfigurationError):
+            FirewallCore(registry=test_registry)
+
+    def test_sec03_production_mode_rejects_default_static_key(self, test_registry: Registry):
+        """SEC-03: production_mode=True forbids the known default static key."""
+        from firewall.core import SecurityConfigurationError
+        from firewall.state.evidence import HmacEvidenceVerifier
+
+        default_verifier = HmacEvidenceVerifier(key=b"firewall_default_key")
+        with pytest.raises(SecurityConfigurationError):
+            FirewallCore(
+                registry=test_registry,
+                verifier=default_verifier,
+                production_mode=True,
+            )
+
+    def test_sec03_production_mode_accepts_explicit_custom_key(self, test_registry: Registry):
+        """SEC-03: production_mode=True succeeds with an explicit non-default key."""
+        from firewall.state.evidence import HmacEvidenceVerifier
+
+        custom_verifier = HmacEvidenceVerifier(key=b"prod_secret_key_32_bytes_minimum_!")
+        fw = FirewallCore(
+            registry=test_registry,
+            verifier=custom_verifier,
+            production_mode=True,
+        )
+        assert fw.production_mode is True

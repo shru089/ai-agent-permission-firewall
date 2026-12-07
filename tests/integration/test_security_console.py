@@ -264,3 +264,55 @@ def test_09_no_direct_execution_bypass_in_controlled_executor() -> None:
     assert envelope.error is not None
     assert envelope.error["code"] == "TOKEN_ERROR"
     assert receipt is None
+
+
+def test_10_console_security_modes_and_network_auth(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SEC-05: Loopback default allows local demo; non-loopback fails closed without strong key."""
+    from run_security_console import validate_console_security
+
+    # Local loopback does not require admin key
+    assert validate_console_security("127.0.0.1", None) is False
+    assert validate_console_security("localhost", None) is False
+
+    # Non-loopback host without key or with short key must fail closed
+    monkeypatch.delenv("AASF_ADMIN_KEY", raising=False)
+    with pytest.raises(ValueError, match="Refusing to bind non-loopback host"):
+        validate_console_security("0.0.0.0", None)
+    with pytest.raises(ValueError, match="Refusing to bind non-loopback host"):
+        validate_console_security("0.0.0.0", "too_short")
+
+    # Non-loopback host with strong >=16 char key enters network mode
+    strong_key = "aasf_network_admin_secret_key_01"
+    assert validate_console_security("0.0.0.0", strong_key) is True
+
+    # In network mode, mutation endpoints reject unauthenticated requests and accept valid key
+    monkeypatch.setenv("AASF_CONSOLE_NETWORK_MODE", "1")
+    monkeypatch.setenv("AASF_ADMIN_KEY", strong_key)
+    net_client = TestClient(app)
+
+    # Read-only health check remains accessible
+    assert net_client.get("/api/health").status_code == 200
+
+    # Unauthenticated mutation fails with 401
+    unauth_res = net_client.post(
+        "/api/action/submit",
+        json={"session_id": "sess_net_test", "tool": "validate_schema", "arguments": {}},
+    )
+    assert unauth_res.status_code == 401
+
+    # Wrong key fails with 401
+    bad_key_res = net_client.post(
+        "/api/action/submit",
+        headers={"X-AASF-Admin-Key": "wrong_key_value_1234"},
+        json={"session_id": "sess_net_test", "tool": "validate_schema", "arguments": {}},
+    )
+    assert bad_key_res.status_code == 401
+
+    # Valid admin key succeeds with 200
+    auth_res = net_client.post(
+        "/api/action/submit",
+        headers={"X-AASF-Admin-Key": strong_key},
+        json={"session_id": "sess_net_test", "tool": "validate_schema", "arguments": {}},
+    )
+    assert auth_res.status_code == 200
+    assert auth_res.json()["status"] == "EXECUTED"

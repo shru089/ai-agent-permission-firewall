@@ -4,10 +4,11 @@ Exposes REST endpoints for the Agent Simulator, Firewall Inspector,
 Human Review Console, Audit Explorer, and Preset Scenarios.
 """
 
+import hmac
 import os
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,14 +25,45 @@ app = FastAPI(
     version="0.1.0",
 )
 
-# Enable CORS for local cross-origin development if needed
+# Restrict CORS to local loopback origins (SEC-05)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://[::1]:8000",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-AASF-Admin-Key"],
 )
+
+
+def _is_network_mode() -> bool:
+    return os.environ.get("AASF_CONSOLE_NETWORK_MODE", "").strip().lower() in ("1", "true", "yes")
+
+
+def require_admin_in_network_mode(
+    x_aasf_admin_key: Optional[str] = Header(default=None, alias="X-AASF-Admin-Key"),
+) -> None:
+    """
+    Enforce admin key authentication on mutation endpoints when running in network mode (SEC-05).
+    In local-demo mode (loopback only), requests are allowed without an API key.
+    """
+    if not _is_network_mode():
+        return
+
+    configured_key = os.environ.get("AASF_ADMIN_KEY", "")
+    if len(configured_key) < 16:
+        raise HTTPException(
+            status_code=503,
+            detail="Console misconfigured: network mode requires AASF_ADMIN_KEY (>= 16 chars).",
+        )
+    if not x_aasf_admin_key or not hmac.compare_digest(x_aasf_admin_key, configured_key):
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: valid X-AASF-Admin-Key header required in network mode.",
+        )
 
 # Global shared runtime adapter instance
 runtime_adapter = ConsoleRuntimeAdapter()
@@ -99,7 +131,7 @@ def list_scenarios() -> list[dict[str, str]]:
     return runtime_adapter.list_scenarios()
 
 
-@app.post("/api/scenarios/run/{scenario_id}")
+@app.post("/api/scenarios/run/{scenario_id}", dependencies=[Depends(require_admin_in_network_mode)])
 def run_scenario(scenario_id: str, custom_session: Optional[str] = None) -> dict[str, Any]:
     """Execute one of the 10 preset demonstration scenarios."""
     res = runtime_adapter.run_preset_scenario(scenario_id, custom_session)
@@ -108,7 +140,7 @@ def run_scenario(scenario_id: str, custom_session: Optional[str] = None) -> dict
     return res
 
 
-@app.post("/api/action/submit")
+@app.post("/api/action/submit", dependencies=[Depends(require_admin_in_network_mode)])
 def submit_action(payload: SubmitActionPayload) -> dict[str, Any]:
     """Submit an action request through FirewallCore and return full 9-step trace."""
     return runtime_adapter.submit_action(
@@ -131,13 +163,13 @@ def get_session_audit(session_id: str) -> dict[str, Any]:
     return runtime_adapter.get_audit_trail(session_id)
 
 
-@app.post("/api/audit/tamper-demo")
+@app.post("/api/audit/tamper-demo", dependencies=[Depends(require_admin_in_network_mode)])
 def tamper_audit(payload: TamperPayload) -> dict[str, Any]:
     """Simulate deliberate audit record tampering to demonstrate INV-09."""
     return runtime_adapter.demonstrate_tamper(payload.session_id)
 
 
-@app.post("/api/audit/restore")
+@app.post("/api/audit/restore", dependencies=[Depends(require_admin_in_network_mode)])
 def restore_audit(payload: TamperPayload) -> dict[str, Any]:
     """Restore tampered audit record from backup."""
     return runtime_adapter.restore_audit_tamper(payload.session_id)
@@ -149,7 +181,7 @@ def list_pending_reviews() -> list[dict[str, Any]]:
     return runtime_adapter.list_pending_reviews()
 
 
-@app.post("/api/reviews/{ticket_id}/resolve")
+@app.post("/api/reviews/{ticket_id}/resolve", dependencies=[Depends(require_admin_in_network_mode)])
 def resolve_review(ticket_id: str, payload: ResolveReviewPayload) -> dict[str, Any]:
     """Resolve a review ticket as APPROVE or REJECT."""
     return runtime_adapter.resolve_review(
