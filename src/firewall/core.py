@@ -8,6 +8,7 @@ Source: 05_TECHNICAL_SPEC.md §1, §3, §5, §10, 08_IMPLEMENTATION_ROADMAP.md P
         01_THREAT_MODEL.md (INV-01 through INV-12)
 """
 
+import os
 import threading
 import time
 import uuid
@@ -45,6 +46,10 @@ from firewall.state.engine import apply_event, initial_state
 from firewall.state.evidence import HmacEvidenceVerifier
 from firewall.state.registry import Registry
 from firewall.state.views import build_monitor_view, build_reviewer_view
+
+
+class SecurityConfigurationError(Exception):
+    """Raised when FirewallCore is misconfigured in production mode (SEC-03)."""
 
 
 class RouteTrace(BaseModel):
@@ -119,8 +124,15 @@ class FirewallCore:
         review_service: Optional[ReviewService] = None,
         executor: Optional[ControlledExecutor] = None,
         verifier: Optional[HmacEvidenceVerifier] = None,
+        strict_permit_on_approval: bool = False,
+        production_mode: bool = False,
     ) -> None:
         self.registry = registry
+        self.strict_permit_on_approval = strict_permit_on_approval
+        is_production = (
+            production_mode or os.environ.get("AASF_ENV", "").strip().lower() == "production"
+        )
+        self.production_mode = is_production
         self.policy_engine = policy_engine or create_default_stateful_policy()
         self.monitor = SafeMonitorWrapper(monitor) if monitor else None
         self.decision_config = decision_config or DecisionConfig()
@@ -130,7 +142,15 @@ class FirewallCore:
         if executor is not None and verifier is None and getattr(executor, "verifier", None):
             self.verifier = executor.verifier
         else:
+            if is_production and verifier is None:
+                raise SecurityConfigurationError(
+                    "Production mode requires an explicit, non-default evidence signing verifier."
+                )
             self.verifier = verifier or HmacEvidenceVerifier(key=b"firewall_default_key")
+        if is_production and getattr(self.verifier, "_key", None) == b"firewall_default_key":
+            raise SecurityConfigurationError(
+                "Production mode forbids using the default static evidence signing key."
+            )
         self.executor = executor or ControlledExecutor(
             token_store=self.token_store, verifier=self.verifier
         )
@@ -703,21 +723,59 @@ class FirewallCore:
                         ticket_id=ticket_id,
                     )
 
-                # d2. If current policy verdict is PROHIBIT (INV-05), return DENY and do not execute
-                if policy_result.verdict == PolicyVerdict.PROHIBIT:
-                    reasons = [f"POLICY_PROHIBIT:{r}" for r in policy_result.matched_rules] or [
-                        "POLICY_PROHIBIT"
-                    ]
-                    reasons.append("POLICY_PROHIBIT_ON_APPROVAL")
-                    self._apply_terminal_event(session_id, action, EventType.ACTION_DENIED)
-                    return FirewallResponse(
-                        action_id=action.action_id,
-                        status="DENIED",
-                        decision=Decision.DENY,
-                        reason_codes=reasons,
-                        policy_verdict=PolicyVerdict.PROHIBIT,
-                        ticket_id=ticket_id,
-                    )
+                # d2. Policy re-evaluation upon review approval (INV-05 & SEC-01)
+                if self.strict_permit_on_approval:
+                    # Strict Zero-Trust Mode (SEC-01): Execution requires explicit PERMIT
+                    if policy_result.verdict != PolicyVerdict.PERMIT:
+                        reasons: list[str] = []
+                        if policy_result.verdict == PolicyVerdict.PROHIBIT:
+                            reasons = [
+                                f"POLICY_PROHIBIT:{r}" for r in policy_result.matched_rules
+                            ] or ["POLICY_PROHIBIT"]
+                            reasons.append("POLICY_PROHIBIT_ON_APPROVAL")
+                        elif policy_result.verdict == PolicyVerdict.EVIDENCE_MISSING:
+                            missing_str = (
+                                ",".join(policy_result.missing_fields)
+                                if policy_result.missing_fields
+                                else ""
+                            )
+                            reasons = (
+                                [f"EVIDENCE_MISSING:{missing_str}"]
+                                if missing_str
+                                else ["EVIDENCE_MISSING"]
+                            )
+                            reasons.append("EVIDENCE_MISSING_ON_APPROVAL")
+                        elif policy_result.verdict == PolicyVerdict.UNDETERMINED:
+                            reasons = ["POLICY_UNDETERMINED_ON_APPROVAL"]
+                        else:
+                            reasons = [f"POLICY_NON_PERMIT:{policy_result.verdict}"]
+
+                        self._apply_terminal_event(session_id, action, EventType.ACTION_DENIED)
+                        return FirewallResponse(
+                            action_id=action.action_id,
+                            status="DENIED",
+                            decision=Decision.DENY,
+                            reason_codes=reasons,
+                            policy_verdict=policy_result.verdict,
+                            ticket_id=ticket_id,
+                        )
+                else:
+                    # Standard Baseline Mode (Technical Spec §10.8 & PREREG-001):
+                    # Prohibit dominance (INV-05): Human approval can NEVER override PROHIBIT
+                    if policy_result.verdict == PolicyVerdict.PROHIBIT:
+                        reasons = [f"POLICY_PROHIBIT:{r}" for r in policy_result.matched_rules] or [
+                            "POLICY_PROHIBIT"
+                        ]
+                        reasons.append("POLICY_PROHIBIT_ON_APPROVAL")
+                        self._apply_terminal_event(session_id, action, EventType.ACTION_DENIED)
+                        return FirewallResponse(
+                            action_id=action.action_id,
+                            status="DENIED",
+                            decision=Decision.DENY,
+                            reason_codes=reasons,
+                            policy_verdict=PolicyVerdict.PROHIBIT,
+                            ticket_id=ticket_id,
+                        )
 
                 # e. If state head changed or is missing, return DENY; do not execute directly
                 if recorded_state_head is None or recorded_state_head != state.head_hash:

@@ -35,6 +35,10 @@ class AuditRecord(BaseModel):
 class AuditStore:
     """
     Thread-safe, append-only audit store with cryptographic hash chaining per session.
+
+    Note: In-memory hash chaining detects tampering, reordering, insertion, and
+    deletion of individual records within a session chain, but does not prevent
+    whole-chain replacement in memory without an external trust anchor.
     """
 
     def __init__(self) -> None:
@@ -46,12 +50,25 @@ class AuditStore:
     def _compute_genesis_hash(self, session_id: str) -> str:
         return hashlib.sha256(f"AUDIT_GENESIS:{session_id}".encode("utf-8")).hexdigest()
 
-    def _compute_record_hash(self, prev_hash: str, payload: dict[str, Any]) -> str:
-        canonical_bytes = canonical_json(payload, reject_floats=False)
-        hasher = hashlib.sha256()
-        hasher.update(prev_hash.encode("utf-8"))
-        hasher.update(canonical_bytes)
-        return hasher.hexdigest()
+    def _compute_record_hash(
+        self,
+        prev_hash: str,
+        session_id: str,
+        seq: int,
+        record_type: str,
+        payload: dict[str, Any],
+        mono_ns: int,
+    ) -> str:
+        record_data = {
+            "prev_hash": prev_hash,
+            "session_id": session_id,
+            "seq": seq,
+            "type": record_type,
+            "payload": payload,
+            "mono_ns": mono_ns,
+        }
+        canonical_bytes = canonical_json(record_data, reject_floats=False)
+        return hashlib.sha256(canonical_bytes).hexdigest()
 
     def append(
         self,
@@ -75,8 +92,15 @@ class AuditStore:
             if prev_hash is None:
                 prev_hash = self._compute_genesis_hash(session_id)
 
-            # 3. Compute record hash
-            rec_hash = self._compute_record_hash(prev_hash, payload)
+            # 3. Compute record hash binding all security-relevant fields (SEC-04)
+            rec_hash = self._compute_record_hash(
+                prev_hash=prev_hash,
+                session_id=session_id,
+                seq=seq,
+                record_type=record_type,
+                payload=payload,
+                mono_ns=timestamp_ns,
+            )
             self._session_heads[session_id] = rec_hash
 
             # 4. Global monotonic rec_id
@@ -104,7 +128,9 @@ class AuditStore:
 
     def verify_chain(self, session_id: str) -> bool:
         """
-        Verify cryptographic hash-chain continuity for a session (INV-09).
+        Verify cryptographic hash-chain continuity for a session (INV-09, SEC-04).
+        Supports valid multi-session interleaving while enforcing strict per-session
+        sequence continuity (1..n), monotonic timestamps, and full-record hash binding.
         Returns True if chain is valid and untampered; False otherwise.
         """
         records = self.get_records(session_id)
@@ -112,18 +138,38 @@ class AuditStore:
             return True
 
         expected_prev = self._compute_genesis_hash(session_id)
+        expected_seq = 1
+        prev_mono_ns = -1
 
         for rec in records:
+            if rec.session_id != session_id:
+                return False
+
+            if rec.seq != expected_seq:
+                return False
+
+            if rec.mono_ns < prev_mono_ns:
+                return False
+
             # Check prev_hash continuity
             if rec.prev_hash != expected_prev:
                 return False
 
-            # Recompute record hash
-            computed = self._compute_record_hash(rec.prev_hash, rec.payload)
+            # Recompute full-record hash
+            computed = self._compute_record_hash(
+                prev_hash=rec.prev_hash,
+                session_id=rec.session_id,
+                seq=rec.seq,
+                record_type=rec.type,
+                payload=rec.payload,
+                mono_ns=rec.mono_ns,
+            )
             if computed != rec.hash:
                 return False
 
             expected_prev = rec.hash
+            expected_seq += 1
+            prev_mono_ns = rec.mono_ns
 
         return True
 

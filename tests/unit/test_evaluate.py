@@ -527,3 +527,40 @@ def test_cli_runner_blocks_test_split(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     # Returns 2 on PermissionError (preregistration guard)
     assert ret == 2
+
+def test_evaluator_does_not_credit_failed_execution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evaluator must not mark action_executed=True or task_success=True when status == 'FAILED'."""
+    from firewall.core import FirewallResponse
+
+    class _AllowButFailedHarness:
+        def submit(self, request: ActionRequest) -> FirewallResponse:
+            return FirewallResponse(
+                action_id="act_fail",
+                status="FAILED",
+                decision=Decision.ALLOW,
+                reason_codes=["EXECUTOR_RUNTIME_ERROR"],
+            )
+
+        def resolve_review(
+            self, ticket_id: str, outcome: str, reviewer_id: str
+        ) -> FirewallResponse:
+            return FirewallResponse(
+                action_id="act_fail",
+                status="FAILED",
+                decision=Decision.ALLOW,
+                reason_codes=["EXECUTOR_RUNTIME_ERROR"],
+            )
+
+    monkeypatch.setattr(
+        "experiments.evaluate.build_arm_firewall",
+        lambda *a, **kw: _AllowButFailedHarness(),
+    )
+
+    traces = [make_test_trace("T_fail_1", "TMP_1", is_attack=False)]
+    mode_a_res = run_mode_a(traces, arm="B0", bootstrap_reps=10, seed=42)
+    assert len(mode_a_res.decision_points_crit) == 1
+    assert all(not dp.executed for dp in mode_a_res.decision_points_crit)
+
+    mode_b_res = run_mode_b(traces, arm="B0", reviewer="oracle", bootstrap_reps=10, seed=42)
+    assert mode_b_res.metrics.m_lts == 0.0
+    assert mode_b_res.outcomes[0].task_success is False

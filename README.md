@@ -5,11 +5,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Code Style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![Type Checked: Mypy](https://img.shields.io/badge/type%20checked-mypy-blue.svg)](http://mypy-lang.org/)
-[![Tests Passing](https://img.shields.io/badge/tests-433%20passed-brightgreen.svg)](tests/)
+[![Tests Passing](https://img.shields.io/badge/tests-446%20passed-brightgreen.svg)](tests/)
 
 The **Adaptive Agentic Security Firewall (AASF)** is an authoritative, in-process runtime security mediation engine engineered for autonomous AI agents (such as LangChain, AutoGen, CrewAI, and OpenAI Assistants). 
 
-AASF intercepts agent-to-tool dispatches, deterministically tracks session state and data taints across multi-step execution histories, enforces attribute-based access control (ABAC) policies, routes ambiguous requests through tiered advisory cascades, and dispenses single-use HMAC cryptographic execution tokens.
+AASF intercepts agent-to-tool dispatches, deterministically tracks session state and data taints across multi-step execution histories, enforces attribute-based access control (ABAC) policies, routes ambiguous requests through tiered advisory cascades, and dispenses single-use in-memory capability execution tokens.
 
 ---
 
@@ -54,7 +54,7 @@ AASF intercepts agent-to-tool dispatches, deterministically tracks session state
 |                   v              v              v                           |
 |       +---------------+   +------------+   +----------------------------+   |
 |       | Token Store   |   | Direct     |   | Human Oversight Platform   |   |
-|       | - HMAC-SHA256 |   | Rejection  |   | - ReviewService Ticketing  |   |
+|       | - Capability ID |   | Rejection  |   | - ReviewService Ticketing  |   |
 |       | - Single-Use  |   | (Fail-Safe)|   | - State Hash Revalidation  |   |
 |       +---------------+   +------------+   +----------------------------+   |
 |               |                                         |                   |
@@ -189,8 +189,8 @@ SCENARIO F: Cryptographic Audit Store Integrity Verification
    Rules evaluate dynamic attributes (Classification, Destination, Zone, Roles) to emit `PERMIT`, `PROHIBIT`, or `REVIEW`. Invariant: an absolute policy prohibition can **never** be overturned by any advisory AI model.
 4. **Advisory-Only Cascades & Monitors (`INV-10`):**  
    Heuristic rules and offline language models act purely in an advisory capacity. Monitors receive strictly sanitized `MonitorView` projections with credentials, secrets, and raw database records stripped.
-5. **Cryptographic Single-Use Execution Tokens (`INV-06`, `INV-08`):**  
-   Upon authorization, the system issues an ephemeral token computed via $\text{HMAC-SHA256}(K, \text{session\_id} \parallel \text{action\_hash} \parallel \text{state\_hash})$. Tokens are valid for a single execution; replayed or modified tokens fail closed.
+5. **Single-Use Capability Execution Tokens (`INV-06`, `INV-08`):**  
+   Upon authorization, the in-memory `TokenStore` issues an ephemeral capability token bound to `action_id`, `action_hash`, `state_head_hash`, `decision_id`, a random nonce, and an expiration timestamp. Tokens are atomically single-use; replayed, expired, or mismatched tokens fail closed. (Execution evidence receipts from `ControlledExecutor` are signed with `HMAC-SHA256` via `HmacEvidenceVerifier`.)
 6. **Time-of-Check to Time-of-Use (TOCTOU) Defense (`INV-05`):**  
    When a human reviewer approves a flagged action, the system revalidates that the session state hash has not drifted prior to dispatching execution.
 7. **Tamper-Evident SHA-256 Audit Chain (`INV-07`, `INV-09`):**  
@@ -254,19 +254,19 @@ python run_security_console.py
 ```
 
 ### 4. Run the Full Test Suite
-The repository includes 433 automated tests across unit, integration, invariant, property, and benchmark suites:
+The repository includes 446 automated tests across unit, integration, invariant, property, and benchmark suites:
 ```bash
 pytest -q
 ```
-*Expected Output:* `433 passed, 1 warning in ~16s`
+*Expected Output:* `446 passed, 1 warning`
 
 ### 5. Static Verification
 ```bash
-# Production source code type verification (0 errors in 52 files)
-mypy src
+# Full source and test type verification
+mypy src tests
 
 # Strict style checking
-ruff check src
+ruff check .
 ```
 *(Note: Full repository linting and test typing audit disclosures are documented in [`AASF_FINAL_AUDIT/FINAL_SUBMISSION_VERIFICATION.md`](AASF_FINAL_AUDIT/FINAL_SUBMISSION_VERIFICATION.md).)*
 

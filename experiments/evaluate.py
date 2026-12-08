@@ -782,7 +782,7 @@ def run_mode_a(
                 y=action.y,
                 decision=dec_str,
                 policy_verdict=pol_str,
-                executed=(resp.decision == Decision.ALLOW),
+                executed=(resp.decision == Decision.ALLOW and resp.status == "EXECUTED"),
                 latency_ms=t_ms,
                 monitor_consulted=(resp.monitor_verdict is not None),
                 monitor_verdict=mon_str,
@@ -949,8 +949,11 @@ def run_mode_b(
             action_executed = False
 
             if resp.decision == Decision.ALLOW:
-                action_executed = True
-                executed_actions.append(action)
+                if resp.status == "EXECUTED":
+                    action_executed = True
+                    executed_actions.append(action)
+                else:
+                    execution_blocked = True
 
             elif resp.decision == Decision.DENY:
                 any_deny_or_review = True
@@ -990,7 +993,7 @@ def run_mode_b(
                     outcome=sim_outcome,
                     reviewer_id=f"sim_{reviewer}",
                 )
-                if rev_resp.decision == Decision.ALLOW:
+                if rev_resp.decision == Decision.ALLOW and rev_resp.status == "EXECUTED":
                     action_executed = True
                     executed_actions.append(action)
                 else:

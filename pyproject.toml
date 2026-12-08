@@ -20,6 +20,9 @@ dev = [
     "hypothesis>=6.100.0",
     "ruff>=0.4.0",
     "mypy>=1.10.0",
+    "fastapi>=0.110.0",
+    "uvicorn>=0.29.0",
+    "httpx>=0.27.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -45,6 +48,9 @@ target-version = "py311"
 extend-exclude = [
     "docs/research",
     "experiments/scripts",
+    "AASF_FINAL_AUDIT",
+    "AASF_PROJECT_COMPLETION_AUDIT",
+    "scratch",
 ]
 
 [tool.ruff.lint]
